@@ -46,6 +46,7 @@ summary{min-height:2.75rem;padding:12px 0;font-weight:500;color:var(--tautan);cu
 summary span{font-weight:400;color:var(--kedua);margin-left:8px;overflow-wrap:anywhere}
 details .g{margin-bottom:8px}#lihat canvas{margin-bottom:8px}
 .kolom{font-size:.75rem;line-height:1rem;font-weight:500;color:var(--kedua)}.kolom span:last-child{text-align:right;padding:0 4px}.sempit{display:none}
+#sket{margin:0 0 12px;color:var(--kedua)}
 #msg:empty{display:none}
 #msg{color:var(--kedua);margin:12px 0 0}
 @media(max-width:600px){main{padding:16px}h1{font-size:1.5rem;line-height:2rem;margin-bottom:12px}.row.kolom{display:none}.sempit{display:block}header{padding:0 16px}body,input,textarea{font-size:1rem}input,button{min-height:3rem}.g{grid-template-columns:1fr}.row{grid-template-columns:80px minmax(0,1fr) 44px;margin-bottom:12px}.row .n{grid-column:1/-1}.row input:nth-child(3){grid-column:2/-1}.row b{grid-column:1/3;text-align:left}}
@@ -82,6 +83,12 @@ details .g{margin-bottom:8px}#lihat canvas{margin-bottom:8px}
 <div class="bar"><button id="new" hidden>Buat invoice baru</button></div>
 <p id="msg" role="status">Memuat nomor invoice…</p>
 <textarea id="wamsg" rows="7" hidden aria-label="Pesan WhatsApp"></textarea>
+<details id="sambung"><summary>Spreadsheet<span id="sstat"></span></summary>
+<p id="sket">Sambungkan perangkat ini supaya invoice tercatat di spreadsheet bersama dan nomornya tidak dobel. Data ini cukup diisi sekali.</p>
+<label style="margin-bottom:8px">Alamat web app<input id="surl" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
+<label>Kode akses<input id="skode" type="password" autocomplete="off"></label>
+<div class="bar" style="margin-bottom:8px"><button id="ssimpan">Sambungkan</button><button id="stautan" hidden>Salin tautan untuk staf</button><button id="sputus" hidden>Putuskan</button></div>
+</details>
 <details id="lihat"><summary>Lihat pratinjau</summary><canvas id="pv" role="img" aria-label="Gambar pratinjau invoice"></canvas></details>
 </section>
 </main>
@@ -98,6 +105,7 @@ const LOGO=new Image();LOGO.src='data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTExM
 const rp=n=>'Rp'+Math.round(n).toLocaleString('id-ID');
 const day=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 const tanggal=s=>s?s.split('-').reverse().join('/'):'-';
+let harga=[];
 let col=null,all=[],cur=null,autoNo='';
 /* kunci: invoice sudah tercatat, isian tidak bisa diubah sebelum "Ubah invoice ini".
    kotor: ada perubahan pada invoice lama yang belum disimpan. */
@@ -306,6 +314,12 @@ function addRow(x={n:'',q:1,h:''}){
     r.remove();labelBaris();ubah();
     (lain?lain.querySelector('input'):$('add')).focus();
   };
+  /* Harga dari daftar harga hanya mengisi kolom kosong atau harga yang tadi juga diisi otomatis. */
+  const[n,,h]=r.querySelectorAll('input');let oto='';
+  n.addEventListener('input',()=>{
+    const b=harga.find(b=>b.n.toLowerCase()===n.value.trim().toLowerCase());
+    if(h.value===''||h.value===oto)h.value=oto=b&&b.h?String(b.h):'';
+  });
   $('items').append(r);labelBaris();draw();
 }
 const ROMAWI='I,II,III,IV,V,VI,VII,VIII,IX,X,XI,XII'.split(',');
@@ -337,9 +351,10 @@ async function simpanInti(){
   const dipakai=n=>!cur&&all.some(v=>kunciNo(v.no)===kunciNo(n));
   if(autoNo&&$('no').value===autoNo&&dipakai(autoNo)){$('no').value=autoNo=nextNo();draw()}
   const no=$('no').value=$('no').value.trim();
-  if(dipakai(no)){siapSimpan=true;tandai([$('no')],'Nomor ini sudah dipakai. Ganti nomornya.',$('no').parentNode);$('no').focus();say('Nomor invoice sudah dipakai.');return false}
+  if(!col.kirim&&dipakai(no)){siapSimpan=true;tandai([$('no')],'Nomor ini sudah dipakai. Ganti nomornya.',$('no').parentNode);$('no').focus();say('Nomor invoice sudah dipakai.');return false}
   const v=Object.fromEntries(F.map(k=>[k,$(k).value]));
   Object.assign(v,{no,items:items(),total:calc().total});
+  if(col.kirim)return simpanKeSheet(v);
   const id=cur||'inv'+Date.now()+'-'+Math.random().toString(36).slice(2,8),baru=!cur,noOtomatis=autoNo;
   autoNo='';siapSimpan=false;$('isian').disabled=true;
   let ok=true;
@@ -348,13 +363,47 @@ async function simpanInti(){
   siapSimpan=true;mode();
   return ok;
 }
+/* Spreadsheet yang menentukan nomor. ID disimpan di tab ini sampai berhasil: kalau jawaban
+   server terputus di jalan, percobaan berikutnya memperbarui baris yang sama, tidak membuat dobel. */
+const IDBARU='moovs-studio-id-baru';
+async function simpanKeSheet(v){
+  let id=cur;
+  try{id=id||sessionStorage.getItem(IDBARU)}catch(e){}
+  id=id||'inv'+Date.now()+'-'+Math.random().toString(36).slice(2,8);
+  const baru=!cur,noOtomatis=autoNo,otomatis=baru&&!!autoNo&&v.no===autoNo;
+  if(baru)try{sessionStorage.setItem(IDBARU,id)}catch(e){}
+  $('isian').disabled=true;say('Menyimpan ke spreadsheet…');
+  let ok=false;
+  try{
+    const h=await col.kirim({aksi:'simpan',otomatis,invoice:{...v,id}});
+    if(h.ok){
+      ok=true;cur=id;kunci=true;kotor=false;autoNo='';$('no').value=h.no;
+      if(!all.some(x=>x.no===h.no))all=[...all,{no:h.no}];
+      if(baru){hapusDraf();try{sessionStorage.removeItem(IDBARU)}catch(e){}}
+      draw();
+    }else if(h.galat==='dipakai'){
+      mode();tandai([$('no')],'Nomor ini sudah dipakai. Ganti nomornya.',$('no').parentNode);$('no').focus();say('Nomor invoice sudah dipakai.');
+    }else say(GALAT[h.galat]||GALAT.server);
+  }catch(e){say(GALAT.jaringan)}
+  if(!ok)autoNo=noOtomatis;
+  siapSimpan=true;mode();
+  return ok;
+}
+const GALAT={
+  kode:'Invoice belum tersimpan. Kode akses salah atau sudah diganti. Sambungkan ulang di bagian Spreadsheet.',
+  data:'Invoice belum tersimpan. Spreadsheet menolak isiannya. Periksa tanggal, barang, dan diskon.',
+  server:'Invoice belum tersimpan. Spreadsheet sedang bermasalah. Coba lagi sebentar lagi.',
+  jaringan:'Invoice belum tersimpan karena spreadsheet tidak bisa dihubungi. Periksa internet, lalu coba lagi.'
+};
 $('edit').onclick=()=>{kunci=false;kotor=false;mode();say('');$('nama').focus()};
 /* Unduh dan salin ikut menyimpan, supaya nomor yang sudah dikirim tidak terpakai lagi. */
 async function catat(){
   if(kunci)return'';
   if(!col||!siapSimpan)return' Invoice belum tercatat, jadi nomor ini bisa terpakai lagi.';
   const ok=await simpan();
-  if(ok)return' Invoice tersimpan dan dikunci.';
+  if(ok)return col.kirim?' Invoice tercatat di spreadsheet dan dikunci.':' Invoice tersimpan dan dikunci.';
+  /* Tersambung ke spreadsheet: tanpa nomor yang pasti, berkas tidak dibuat. */
+  if(col.kirim)return null;
   return $('no').hasAttribute('aria-invalid')?null:' Invoice belum tercatat, jadi nomor ini bisa terpakai lagi.';
 }
 $('copy').onclick=sekali(async()=>{
@@ -364,9 +413,10 @@ $('copy').onclick=sekali(async()=>{
   let ok=true;
   const salin=async()=>{const t=pesan();try{await navigator.clipboard.writeText(t);ok=true;$('wamsg').hidden=true}catch(e){ok=false;$('wamsg').hidden=false;$('wamsg').value=t;$('wamsg').select()}};
   const no=$('no').value;
-  await salin();
+  const dulu=!(col&&col.kirim)||kunci;
+  if(dulu)await salin();
   const ket=await catat();
-  if(ket!==null&&$('no').value!==no)await salin();
+  if(ket!==null&&(!dulu||$('no').value!==no))await salin();
   if(ket!==null)say((ok?'Pesan disalin. Tempel di WhatsApp.':'Salin pesan di kotak bawah.')+ket);
 });
 $('new').onclick=async()=>{
@@ -382,6 +432,85 @@ $('rek').addEventListener('input',()=>{try{localStorage.setItem(REK,$('rek').val
 const adaDraf=fill();
 LOGO.onload=draw;
 document.fonts.load('400 10px Rubik').then(draw);
+/* Sambungan ke spreadsheet lewat Apps Script. Alamat dan kode akses hanya disimpan di browser. */
+const SAMBUNG='moovs-studio-sambungan',PINDAH='moovs-studio-sudah-pindah';
+const URLSAH=/^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/;
+const bacaSambung=()=>{try{const s=JSON.parse(localStorage.getItem(SAMBUNG));return s&&URLSAH.test(s.url)&&s.kode?s:null}catch(e){return null}};
+async function panggil(s,isi){
+  /* Tanpa header khusus, supaya browser tidak mengirim preflight yang ditolak Apps Script. */
+  const r=await fetch(s.url,{method:'POST',body:JSON.stringify({...isi,kode:s.kode}),signal:AbortSignal.timeout(45e3)});
+  if(!r.ok)throw Error(r.status);
+  return r.json();
+}
+$('ssimpan').onclick=sekali(async()=>{
+  const s={url:$('surl').value.trim(),kode:$('skode').value.trim()};
+  if(!URLSAH.test(s.url))return say('Alamat web app harus diawali https://script.google.com/ dan diakhiri /exec.');
+  if(!s.kode)return say('Isi kode akses.');
+  say('Menghubungi spreadsheet…');
+  try{
+    const h=await panggil(s,{aksi:'muat'});
+    if(!h.ok)return say(h.galat==='kode'?'Kode akses salah.':'Spreadsheet sedang bermasalah. Coba lagi sebentar lagi.');
+    localStorage.setItem(SAMBUNG,JSON.stringify(s));
+  }catch(e){return say('Spreadsheet tidak bisa dihubungi. Periksa alamat web app dan internet.')}
+  if(await bolehTinggal()){kotor=false;location.reload()}
+});
+$('sputus').onclick=async()=>{
+  if(!await tanya('Putuskan spreadsheet?','Invoice dari perangkat ini tidak lagi tercatat di spreadsheet, dan nomornya bisa dobel.','Putuskan')||!await bolehTinggal())return;
+  localStorage.removeItem(SAMBUNG);kotor=false;location.reload();
+};
+$('stautan').onclick=async()=>{
+  const s=bacaSambung(),t=location.href.split('#')[0]+'#sambung='+encodeURIComponent(JSON.stringify(s));
+  try{await navigator.clipboard.writeText(t);say('Tautan disalin. Kirim hanya ke staf, karena tautan ini berisi kode akses.')}
+  catch(e){say('Tautan belum tersalin. Coba lagi.')}
+};
+/* Tautan dari "Salin tautan untuk staf" mengisi sambungan setelah disetujui. */
+async function bacaTautan(){
+  if(!location.hash.startsWith('#sambung='))return;
+  let s=null;
+  try{s=JSON.parse(decodeURIComponent(location.hash.slice(9)))}catch(e){}
+  history.replaceState(null,'',location.pathname+location.search);
+  if(!s||!URLSAH.test(s.url)||typeof s.kode!=='string')return say('Tautan sambungan tidak lengkap. Minta tautan baru.');
+  const lama=bacaSambung();
+  if(lama&&lama.url===s.url&&lama.kode===s.kode)return;
+  if(await tanya('Sambungkan ke spreadsheet?','Invoice dari perangkat ini akan dicatat di spreadsheet pemilik tautan. Lanjutkan hanya kalau tautan ini dari tim MOOVS Studio.','Sambungkan'))
+    localStorage.setItem(SAMBUNG,JSON.stringify({url:s.url,kode:s.kode}));
+}
+async function sambungan(KEY){
+  await bacaTautan();
+  const s=bacaSambung();
+  $('sstat').textContent=s?'tersambung':'belum tersambung';
+  if(!s)return false;
+  $('surl').value=s.url;$('skode').value=s.kode;$('ssimpan').textContent='Sambungkan ulang';
+  $('stautan').hidden=$('sputus').hidden=false;
+  col={kirim:isi=>panggil(s,isi)};
+  siapSimpan=true;
+  let ket='';
+  try{
+    /* Invoice lama di browser ini dipindahkan sekali, supaya nomornya tidak terpakai lagi. */
+    if(localStorage.getItem(PINDAH)!==s.url){
+      const lama=Object.entries(JSON.parse(localStorage.getItem(KEY))||{}).map(([id,v])=>({...v,id}));
+      if(lama.length){
+        say('Memindahkan invoice lama ke spreadsheet…');
+        const h=await col.kirim({aksi:'impor',daftar:lama});
+        if(!h.ok)throw h;
+        ket=h.masuk?h.masuk+' invoice lama dipindahkan ke spreadsheet.':'';
+        if(h.gagal)ket+=' '+h.gagal+' invoice lama tidak lengkap, jadi tidak ikut pindah.';
+      }
+      localStorage.setItem(PINDAH,s.url);
+    }
+    const h=await col.kirim({aksi:'muat'});
+    if(!h.ok)throw h;
+    harga=h.harga;
+    if(harga.length)$('merch').replaceChildren(...harga.map(b=>new Option(b.n,b.n)));
+    muat(h.nomor.map(no=>({no})));
+    if(ket)say(ket.trim());
+  }catch(e){
+    dimuat=true;$('sstat').textContent='bermasalah';
+    say(e&&e.galat==='kode'?'Kode akses salah atau sudah diganti. Sambungkan ulang di bagian Spreadsheet.'
+      :'Spreadsheet tidak bisa dihubungi. Anda tetap bisa mengisi. Nomor yang pasti diberikan saat invoice disimpan.');
+  }
+  return true;
+}
 let dimuat=false;
 const muat=list=>{all=list;renumber();if(!dimuat){dimuat=siapSimpan=true;say(adaDraf&&!cur?'Draf terakhir dipulihkan.':'')}};
 (async()=>{
@@ -397,6 +526,7 @@ const muat=list=>{all=list;renumber();if(!dimuat){dimuat=siapSimpan=true;say(ada
     return;
   }
   const KEY='moovs-studio-invoice';let data={};
+  if(await sambungan(KEY))return;
   const emit=()=>muat(Object.entries(data).map(([id,v])=>({...v,id})));
   const baca=()=>JSON.parse(localStorage.getItem(KEY))||{};
   const store=d=>{localStorage.setItem(KEY,JSON.stringify(d));data=d;setTimeout(emit)};
