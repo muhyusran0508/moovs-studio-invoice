@@ -215,10 +215,12 @@ function lengkap(){
     if(!n.value.trim())e.push([n,'Isi nama barang.']);
     if(!(Number.isInteger(+q.value)&&+q.value>=1))e.push([q,'Jumlah minimal 1, angka bulat.']);
     if(!(+h.value>0))e.push([h,'Isi harga.']);
+    else if(!Number.isInteger(+h.value))e.push([h,'Harga dalam rupiah bulat, tanpa koma.']);
     if(e.length){tandai(e.map(x=>x[0]),e.map(x=>x[1]).join(' '),r);salah.push(e[0][0])}
   });
   const d=+$('disk').value;
   if(d<0)cek('disk','Diskon tidak boleh kurang dari 0.');
+  else if(!Number.isInteger(d))cek('disk','Diskon dalam rupiah bulat, tanpa koma.');
   else if(!salah.length&&d>calc().sub)cek('disk','Diskon melebihi subtotal '+rp(calc().sub)+'.');
   if(salah.length){say('Periksa isian yang ditandai.');salah[0].focus();return false}
   baris.filter(kosong).forEach(r=>r.remove());labelBaris();draw();
@@ -270,20 +272,24 @@ async function simpanBerkas(filename,blob,ket=''){
   }
 }
 const namaBerkas=ext=>'Invoice-'+$('no').value.replace(/[^\w-]+/g,'-')+'.'+ext;
-$('pdf').onclick=async()=>{
+/* Klik berulang diabaikan selama proses pertama belum selesai. */
+let sibuk=false;
+const sekali=f=>async()=>{if(sibuk)return;sibuk=true;try{await f()}finally{sibuk=false}};
+/* Simpan dulu, baru buat berkas: nomor otomatis bisa bergeser kalau sudah dipakai tab lain. */
+$('pdf').onclick=sekali(async()=>{
   if(!lengkap())return;
-  const nama=namaBerkas('pdf'),blob=buatPdf(halaman()),ket=await catat();
-  if(ket!==null)simpanBerkas(nama,blob,ket);
-};
-$('png').onclick=async()=>{
+  const ket=await catat();
+  if(ket!==null)await simpanBerkas(namaBerkas('pdf'),buatPdf(halaman()),ket);
+});
+$('png').onclick=sekali(async()=>{
   if(!lengkap())return;
+  const ket=await catat();
+  if(ket===null)return;
   const p=halaman(),k=document.createElement('canvas');k.width=p[0].width;k.height=p[0].height*p.length;
   p.forEach((h,i)=>k.getContext('2d').drawImage(h,0,i*h.height));
-  const nama=namaBerkas('png'),ket=await catat();
-  if(ket===null)return;
   say('Menyiapkan PNG…');
-  k.toBlob(b=>simpanBerkas(nama,b,ket),'image/png');
-};
+  await simpanBerkas(namaBerkas('png'),await new Promise(r=>k.toBlob(r,'image/png')),ket);
+});
 
 function labelBaris(){
   [...$('items').children].forEach((r,i)=>{
@@ -306,7 +312,7 @@ const ROMAWI='I,II,III,IV,V,VI,VII,VIII,IX,X,XI,XII'.split(',');
 function nextNo(){
   if(!$('tgl').value)return $('no').value;
   const[th,bl]=$('tgl').value.split('-'),akhir='/'+ROMAWI[bl-1]+'/'+th.slice(-2);
-  const urut=v=>{const m=/^SK-INV\/(\d+)(\/.+)$/.exec(v.no);return m&&m[2]===akhir?+m[1]:0};
+  const urut=v=>{const m=/^SK-INV\/(\d+)(\/.+)$/.exec(kunciNo(v.no));return m&&m[2]===akhir?+m[1]:0};
   return'SK-INV/'+String(Math.max(0,...all.map(urut))+1).padStart(3,'0')+akhir;
 }
 function renumber(){if(!cur&&$('tgl').value&&$('no').value===autoNo){$('no').value=autoNo=nextNo();draw()}}
@@ -322,12 +328,19 @@ function fill(){
   mode();draw();
   return!!draf;
 }
-async function simpan(){
-  const no=$('no').value.trim();
-  if(all.some(v=>v.no===no&&v.id!==cur)){tandai([$('no')],'Nomor ini sudah dipakai. Ganti nomornya.',$('no').parentNode);$('no').focus();say('Nomor invoice sudah dipakai.');return false}
+/* Nomor dibandingkan tanpa beda huruf besar, spasi, atau nol di depan. */
+const kunciNo=s=>String(s??'').toUpperCase().replace(/\s+/g,'').replace(/(^|\/)0+(?=\d)/g,'$1');
+/* Satu tab menyimpan pada satu waktu, supaya dua tab tidak mengambil nomor yang sama. */
+const simpan=()=>{siapSimpan=false;return navigator.locks?navigator.locks.request('moovs-studio-simpan',simpanInti):simpanInti()};
+async function simpanInti(){
+  try{if(col.baca)all=col.baca()}catch(e){}
+  const dipakai=n=>!cur&&all.some(v=>kunciNo(v.no)===kunciNo(n));
+  if(autoNo&&$('no').value===autoNo&&dipakai(autoNo)){$('no').value=autoNo=nextNo();draw()}
+  const no=$('no').value=$('no').value.trim();
+  if(dipakai(no)){siapSimpan=true;tandai([$('no')],'Nomor ini sudah dipakai. Ganti nomornya.',$('no').parentNode);$('no').focus();say('Nomor invoice sudah dipakai.');return false}
   const v=Object.fromEntries(F.map(k=>[k,$(k).value]));
   Object.assign(v,{no,items:items(),total:calc().total});
-  const id=cur||'inv'+Date.now(),baru=!cur,noOtomatis=autoNo;
+  const id=cur||'inv'+Date.now()+'-'+Math.random().toString(36).slice(2,8),baru=!cur,noOtomatis=autoNo;
   autoNo='';siapSimpan=false;$('isian').disabled=true;
   let ok=true;
   try{await col.doc(id).set(v);cur=id;kunci=true;kotor=false;if(baru)hapusDraf();}
@@ -344,19 +357,23 @@ async function catat(){
   if(ok)return' Invoice tersimpan dan dikunci.';
   return $('no').hasAttribute('aria-invalid')?null:' Invoice belum tercatat, jadi nomor ini bisa terpakai lagi.';
 }
-$('copy').onclick=async()=>{
+$('copy').onclick=sekali(async()=>{
   if(!lengkap())return;
   const{disk,total}=calc(),rek=$('rek').value.trim(),info=$('info').value.trim();
-  const t=`Halo Kak ${$('nama').value.trim()}, ini invoice ${$('no').value} dari MOOVS Studio.\n`+items().filter(x=>x.n).map(x=>`- ${x.n} x${x.q} = ${rp(x.q*x.h)}`).join('\n')+(disk?`\nDiskon: ${rp(disk)}`:'')+`\nTotal: ${rp(total)}\nPembayaran: tunai${rek?', atau transfer ke '+rek:''}.${info?'\n'+info:''}\nTerima kasih!`;
+  const pesan=()=>`Halo Kak ${$('nama').value.trim()}, ini invoice ${$('no').value} dari MOOVS Studio.\n`+items().filter(x=>x.n).map(x=>`- ${x.n} x${x.q} = ${rp(x.q*x.h)}`).join('\n')+(disk?`\nDiskon: ${rp(disk)}`:'')+`\nTotal: ${rp(total)}\nPembayaran: tunai${rek?', atau transfer ke '+rek:''}.${info?'\n'+info:''}\nTerima kasih!`;
   let ok=true;
-  try{await navigator.clipboard.writeText(t)}catch(e){ok=false;$('wamsg').hidden=false;$('wamsg').value=t;$('wamsg').select()}
+  const salin=async()=>{const t=pesan();try{await navigator.clipboard.writeText(t);ok=true;$('wamsg').hidden=true}catch(e){ok=false;$('wamsg').hidden=false;$('wamsg').value=t;$('wamsg').select()}};
+  const no=$('no').value;
+  await salin();
   const ket=await catat();
+  if(ket!==null&&$('no').value!==no)await salin();
   if(ket!==null)say((ok?'Pesan disalin. Tempel di WhatsApp.':'Salin pesan di kotak bawah.')+ket);
-};
+});
 $('new').onclick=async()=>{
   if(!await bolehTinggal())return;
   say(fill()?'Draf terakhir dibuka kembali.':'');$('nama').focus();
 };
+addEventListener('beforeunload',e=>{if(cur&&!kunci&&kotor)e.preventDefault()});
 $('add').onclick=()=>{addRow();ubah();$('items').lastElementChild.querySelector('input').focus()};
 $('form').addEventListener('input',e=>{if(e.target.hasAttribute('aria-invalid')){const id=e.target.getAttribute('aria-describedby');e.target.removeAttribute('aria-invalid');e.target.removeAttribute('aria-describedby');if(!document.querySelector(`[aria-describedby="${id}"]`))document.getElementById(id)?.remove()}ubah()});
 $('tgl').onchange=()=>{renumber();simpanDraf()};
@@ -384,7 +401,7 @@ const muat=list=>{all=list;renumber();if(!dimuat){dimuat=siapSimpan=true;say(ada
   const baca=()=>JSON.parse(localStorage.getItem(KEY))||{};
   const store=d=>{localStorage.setItem(KEY,JSON.stringify(d));data=d;setTimeout(emit)};
   addEventListener('storage',e=>{if(e.key===KEY)try{data=baca();emit()}catch(x){}});
-  col={doc:id=>({set:async v=>store({...baca(),[id]:v})})};
+  col={baca:()=>Object.entries(baca()).map(([id,v])=>({...v,id})),doc:id=>({set:async v=>store({...baca(),[id]:v})})};
   try{data=baca();emit()}
   catch(e){say('Penyimpanan browser tidak bisa dibaca, jadi nomor invoice tidak bisa dicatat.')}
 })();
